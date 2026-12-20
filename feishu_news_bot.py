@@ -27,6 +27,7 @@ import requests
 from openai import OpenAI
 
 import sources
+import source_health as health
 import feishu_card
 from knowledge_base import KnowledgeBase
 
@@ -125,13 +126,19 @@ def select(items, limit, kb, category):
     if not items:
         return []
     items = prepare(items)
+    health.count(category, "eligible", items)
     if not items:
         return []
     # 语义去重（对比历史与彼此）
     deduped = kb.filter_new(items, category)
     pool = deduped if deduped else items  # 兜底：若全被判重，宁可少量重复也不空版
     pool.sort(key=lambda x: x.get("score", 0), reverse=True)
-    return pool[:limit]
+    health.count(category, "fresh", deduped)
+    selected = pool[:limit]
+    health.count(category, "selected", selected)
+    if not deduped:
+        health.count(category, "repeated", selected)
+    return selected
 
 
 # ── AI 解读 ────────────────────────────────────────────────────────────
@@ -217,24 +224,29 @@ def fallback_analysis(news_list):
 def gather():
     print("\n📡 抓取各板块数据…\n")
 
-    print("🤖 [AI与深度学习]")
-    ai = sources.fetch_arxiv_rss(["cs.AI", "cs.LG", "cs.CL", "cs.CV", "cs.NE", "stat.ML"])
-    ai += sources.fetch_semantic_scholar("large language model deep learning neural network", limit=20)
+    source = health.run_source
+    ai_section, cs_section = "AI与深度学习", "计算机科学与系统"
+    math_section, sci_section = "数学与理论", "自然科学"
+    ai = source(ai_section, "arXiv", sources.fetch_arxiv_rss,
+                ["cs.AI", "cs.LG", "cs.CL", "cs.CV", "cs.NE", "stat.ML"])
+    ai += source(ai_section, "Semantic Scholar", sources.fetch_semantic_scholar,
+                 "large language model deep learning neural network", limit=20)
 
-    print("💻 [计算机科学与系统]")
-    cs = sources.fetch_arxiv_rss(["cs.DS", "cs.CR", "cs.PL", "cs.DC", "cs.AR", "cs.SE", "cs.IT", "cs.OS"])
-    cs += sources.fetch_hacker_news()
-    cs += sources.fetch_semantic_scholar("distributed systems security cryptography compiler", limit=15)
+    cs = source(cs_section, "arXiv", sources.fetch_arxiv_rss,
+                ["cs.DS", "cs.CR", "cs.PL", "cs.DC", "cs.AR", "cs.SE", "cs.IT", "cs.OS"])
+    cs += source(cs_section, "Hacker News", sources.fetch_hacker_news)
+    cs += source(cs_section, "Semantic Scholar", sources.fetch_semantic_scholar,
+                 "distributed systems security cryptography compiler", limit=15)
 
-    print("📐 [数学与理论]")
-    math_ = sources.fetch_arxiv_rss(["math.OC", "math.NA", "math.ST", "math.CO", "math.PR", "math.NT", "math.AG", "cs.CC"])
-    math_ += sources.fetch_semantic_scholar("optimization theorem combinatorics number theory", limit=12)
+    math_ = source(math_section, "arXiv", sources.fetch_arxiv_rss,
+                   ["math.OC", "math.NA", "math.ST", "math.CO", "math.PR", "math.NT", "math.AG", "cs.CC"])
+    math_ += source(math_section, "Semantic Scholar", sources.fetch_semantic_scholar,
+                    "optimization theorem combinatorics number theory", limit=12)
 
-    print("🔬 [自然科学]")
-    sci = []
-    for url in ["https://www.nature.com/nature.rss", "https://phys.org/rss-feed/"]:
-        sci += sources.fetch_rss(url)
-    sci += sources.fetch_semantic_scholar("quantum physics chemistry biology breakthrough", limit=10)
+    sci = source(sci_section, "Nature", sources.fetch_rss, "https://www.nature.com/nature.rss")
+    sci += source(sci_section, "Phys.org", sources.fetch_rss, "https://phys.org/rss-feed/")
+    sci += source(sci_section, "Semantic Scholar", sources.fetch_semantic_scholar,
+                  "quantum physics chemistry biology breakthrough", limit=10)
     # 自然科学板块额外过滤：必须与科学主题相关，剔除社会/生活类软文
     before = len(sci)
     sci = [it for it in sci if is_science_relevant(it)]
@@ -351,7 +363,8 @@ def main(argv=None):
         print("❌ 未配置 FEISHU_WEBHOOK；未启动抓取或发送。", file=sys.stderr)
         return 2
     try:
-        return build_and_send(args.edition_date or edition_date(), dry_run=dry_run, webhook=webhook)
+        with health.collect(health.Report()):
+            return build_and_send(args.edition_date or edition_date(), dry_run=dry_run, webhook=webhook)
     except Exception as exc:
         print(f"❌ 早报流程失败（{type(exc).__name__}）；请检查运行日志后再重试。", file=sys.stderr)
         return 1
