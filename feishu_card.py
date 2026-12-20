@@ -60,17 +60,19 @@ def _category_block(name, items, analysis, analysis_cap=MAX_ANALYSIS_CHARS):
 
     # AI 解读 → 折叠面板（analysis_cap=0 时跳过，用于极端压缩兜底）
     if analysis and analysis_cap > 0:
+        title = ("**📄 展开来源摘要（非 AI 解读）**" if analysis.is_fallback
+                 else "**🔍 展开 AI 深度解读与知识补充**")
         elements.append({
             "tag": "collapsible_panel",
             "expanded": False,
             "header": {
-                "title": {"tag": "markdown", "content": "**🔍 展开 AI 深度解读与知识补充**"},
+                "title": {"tag": "markdown", "content": title},
                 "background_color": style["color"],
                 "vertical_align": "center",
                 "icon": {"tag": "standard_icon", "token": "down-bold_outlined",
                           "color": "grey", "size": "16px 16px"},
             },
-            "elements": [{"tag": "markdown", "content": _truncate(analysis, analysis_cap)}],
+            "elements": [{"tag": "markdown", "content": _truncate(analysis.text, analysis_cap)}],
         })
     return elements
 
@@ -116,7 +118,7 @@ def build_card(date_cn, weekday, categories_data, analyses, total_news,
                window_days, kb_total=0, model_label="DeepSeek-V4-Pro"):
     """构建完整的 Webhook 卡片消息，并自动确保不超过飞书卡片大小上限。
 
-    categories_data: list[(name, items)]；analyses: dict[name -> 解读文本]
+    categories_data: list[(name, items)]；analyses: dict[name -> Analysis 或 None]
     """
     payload = None
     for cap in _SHRINK_STEPS:

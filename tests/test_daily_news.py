@@ -4,10 +4,11 @@ import json
 import os
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import requests
 
@@ -139,6 +140,31 @@ class DailyNewsTests(unittest.TestCase):
             bot.main(["--dry-run", "--edition-date", "20261216"])
         self.assertEqual(exc.exception.code, 2)
         self.gather.assert_not_called()
+
+
+    def test_card_and_archive_show_source_label_on_truncated_response(self):
+        report_path = self.root / "summary.md"
+        client = Mock()
+        choice = SimpleNamespace(finish_reason="length", message=SimpleNamespace(content="discard this incomplete answer"))
+        create = client.chat.completions.create
+        create.return_value = SimpleNamespace(choices=[choice])
+        with patch.object(bot, "client", client), patch.object(bot, "send", return_value=True) as deliver, \
+             patch.dict(os.environ, {"FEISHU_WEBHOOK": "https://example.test/hook",
+                                     "GITHUB_STEP_SUMMARY": str(report_path)}):
+            self.assertEqual(bot.main(["--edition-date", DAY.isoformat()]), 0)
+        create.assert_called_once()
+        self.network.assert_not_called()
+        deliver.assert_called_once()
+        archive = (self.arc / f"{DAY.isoformat()}.md").read_text()
+        elements = deliver.call_args.args[0]["card"]["body"]["elements"]
+        panel = next(element for element in elements if element["tag"] == "collapsible_panel")
+        self.assertIn("来源摘要（非 AI 解读）", panel["header"]["title"]["content"])
+        self.assertIn("来源摘要（非 AI 解读）", archive)
+        self.assertIn(ITEM["summary"], panel["elements"][0]["content"])
+        self.assertNotIn("discard this incomplete answer", archive)
+        summary = report_path.read_text()
+        self.assertIn("| not-completed | length |", summary)
+        self.assertNotIn(ITEM["summary"], summary)
 
 
 if __name__ == "__main__":
