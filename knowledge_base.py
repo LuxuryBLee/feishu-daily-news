@@ -314,7 +314,8 @@ class KnowledgeBase:
                     lines.append(f"\n> {it['summary'][:400]}\n")
             analysis = analyses.get(category)
             if analysis:
-                lines.append(f"\n<details><summary>🤖 AI 解读</summary>\n\n{analysis}\n\n</details>\n")
+                label = "📄 来源摘要（非 AI 解读）" if analysis.is_fallback else "🤖 AI 解读"
+                lines.append(f"\n<details><summary>{label}</summary>\n\n{analysis.text}\n\n</details>\n")
         # Publish only a complete file. Linking is atomic and refuses to
         # replace an existing path, including if two local runs race.
         fd, tmp = tempfile.mkstemp(dir=year_dir, prefix=".edition-", suffix=".tmp")

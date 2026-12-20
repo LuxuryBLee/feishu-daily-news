@@ -9,6 +9,8 @@ import os
 
 _report = ContextVar("digest_source_report", default=None)
 _probe = ContextVar("digest_source_probe", default=None)
+_FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls",
+                   "function_call", "insufficient_system_resource")
 
 
 def _timestamp(value):
@@ -52,6 +54,7 @@ class Probe:
 class Report:
     def __init__(self):
         self.rows = {}
+        self.analyses = {}
 
     def markdown(self):
         lines = [
@@ -67,11 +70,17 @@ class Report:
                          f"{row.candidates} | {row.eligible} | {row.fresh} | {row.selected} | {row.repeated} | {latest} |")
         lines.extend(["", "valid-empty 表示上游响应成功但没有条目，不等于服务故障。"
                       "时间来自上游条目，不等于抓取时间；无时间时显示 —。"])
+        if self.analyses:
+            lines.extend(["", "## 中文解读诊断", "", "| 板块 | 结果 | finish_reason |",
+                          "| --- | --- | --- |"])
+            for section, (status, finish) in self.analyses.items():
+                lines.append(f"| {section} | {status} | {finish} |")
+            lines.extend(["", "除 generated 与 no-items 外，均已用来源摘要替代中文解读。"])
         return "\n".join(lines) + "\n"
 
     def publish(self):
         output = os.getenv("GITHUB_STEP_SUMMARY")
-        if output and self.rows:
+        if output and (self.rows or self.analyses):
             try:
                 with Path(output).open("a", encoding="utf-8") as file:
                     file.write(self.markdown())
@@ -134,3 +143,11 @@ def count(section, stage, items):
         row = report.rows.get((section, item.get("_health_provider")))
         if row:
             setattr(row, stage, getattr(row, stage) + 1)
+
+
+def analysis(section, status, finish=None):
+    """Record only a fixed status and an allowlisted finish reason."""
+    report = _report.get()
+    if report:
+        safe = finish if isinstance(finish, str) and finish in _FINISH_REASONS else "—"
+        report.analyses[section] = (status, safe)

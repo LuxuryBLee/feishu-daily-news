@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import json
+from dataclasses import dataclass
 from datetime import date, datetime, timezone, timedelta
 
 import requests
@@ -152,11 +153,19 @@ def select(items, limit, kb, category):
 
 
 # ── AI 解读 ────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class Analysis:
+    text: str
+    is_fallback: bool = False
+
+
 def generate_ai_analysis(news_list, category, related=None):
     if not news_list:
+        health.analysis(category, "no-items")
         return None
 
     if client is None:
+        health.analysis(category, "not-configured")
         return fallback_analysis(news_list)
 
     news_text = "".join(
@@ -216,18 +225,35 @@ def generate_ai_analysis(news_list, category, related=None):
             max_tokens=3200,
             temperature=0.7,
         )
-        return resp.choices[0].message.content
-    except Exception as e:
-        print(f"  ❌ AI 解读失败（{category}）：{type(e).__name__}")
-        # 降级：直接给原始要点，保证有内容
+        choices = resp.choices
+        if not choices:
+            health.analysis(category, "no-choice")
+            return fallback_analysis(news_list)
+        choice = choices[0]
+        finish = choice.finish_reason
+        content = getattr(choice.message, "content", None)
+        if finish != "stop":
+            health.analysis(category, "not-completed", finish)
+        elif not isinstance(content, str) or not content.strip():
+            health.analysis(category, "blank-content", finish)
+        else:
+            health.analysis(category, "generated", finish)
+            return Analysis(content)
+        return fallback_analysis(news_list)
+    except Exception:
+        print(f"  ⚠️ AI 解读请求失败（{category}），改显示来源摘要。")
+        health.analysis(category, "request-error")
         return fallback_analysis(news_list)
 
 
 def fallback_analysis(news_list):
-    return "\n\n".join(
-        f"📌 **[{it['title']}]({it['link']})**\n> {it.get('summary','')[:200]}…"
-        for it in news_list
-    )
+    rows = ["_中文 AI 解读未生成，以下为来源摘要摘录。_"]
+    for it in news_list:
+        summary = (it.get("summary") or "").strip()
+        excerpt = summary[:200] + ("…" if len(summary) > 200 else "")
+        rows.append(f"📌 **[{it['title']}]({it['link']})**\n"
+                    f"> {excerpt or '来源未提供摘要。'}")
+    return Analysis("\n\n".join(rows), is_fallback=True)
 
 
 # ── 抓取各板块 ─────────────────────────────────────────────────────────
