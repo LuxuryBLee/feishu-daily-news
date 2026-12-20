@@ -19,6 +19,7 @@
 
 import argparse
 import os
+import re
 import sys
 import json
 from datetime import date, datetime, timezone, timedelta
@@ -51,17 +52,26 @@ BLOCK_KEYWORDS = [
     "election", "president", "congress", "senate", "democrat", "republican",
     "trump", "biden", "ukraine", "russia", "geopolit",
     "政治", "选举", "政府", "议会", "制裁", "外交", "战争", "军事",
-    "stock", "ipo", "funding round", "valuation", "acquisition",
+    "stock", "funding round", "valuation",
     "融资", "上市", "股价", "市值", "收购",
     "celebrity", "movie", "music album", "entertainment", "sports", "fashion",
     "娱乐", "明星", "电影", "体育",
     "lawsuit", "court ruling", "crime", "arrest", "scandal",
     "诉讼", "犯罪", "丑闻",
     # 软性/生活/社会话题（自然科学板块易混入的泛科普）
-    "relationship", "dating", "marriage", "single beats", "self-help",
+    "relationship", "marriage", "single beats", "self-help",
     "lifestyle", "farm-business", "agri-start", "startup idea", "diet tips",
     "恋爱", "婚姻", "单身", "创业点子",
 ]
+
+# English boundaries do not split Chinese words. Only disambiguate these short
+# terms: e.g. antipodal/updating/signal acquisition are not off-topic.
+CONTEXT_BLOCK = re.compile(
+    r"(?<![a-z0-9])(?:ipos?|online[ -]+dating|dating[ -]+(?:apps?|sites?|profiles?|tips?)|"
+    r"(?:corporate|company|business|startup|strategic)[ -]+acquisitions?|"
+    r"mergers?[ -]+(?:and|&)[ -]+acquisitions?)(?![a-z0-9])",
+    re.IGNORECASE,
+)
 
 # 自然科学板块的“正向相关性”关键词：命中才算合格，过滤掉社会/生活类软文
 SCIENCE_KEYWORDS = [
@@ -88,7 +98,7 @@ TECH_KEYWORDS = [
 
 def is_technical(title, summary=""):
     text = (title + " " + summary).lower()
-    return not any(kw.lower() in text for kw in BLOCK_KEYWORDS)
+    return not (CONTEXT_BLOCK.search(text) or any(kw.lower() in text for kw in BLOCK_KEYWORDS))
 
 
 def is_science_relevant(item):
