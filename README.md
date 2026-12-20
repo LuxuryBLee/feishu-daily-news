@@ -1,6 +1,6 @@
 # 🌅 飞书科技前沿早报机器人 + 🧠 第二大脑
 
-每天早上 **07:00（北京时间）** 自动推送 AI、计算机、数学、自然科学领域的最新动态到飞书，
+每天早上 **07:07（北京时间）** 计划自动推送 AI、计算机、数学、自然科学领域的最新动态到飞书，
 配有 DeepSeek-V4-Pro 的深度解读与知识补充；并把内容沉淀为可检索、可问答、不断成长的**个人知识库（第二大脑）**。
 
 ## ✨ 升级亮点（2026-05）
@@ -51,12 +51,23 @@ docs/FEISHU_SETUP.md   飞书接入保姆级教程
 | `FEISHU_WEBHOOK` | 飞书自定义机器人 Webhook | ✅ |
 | `S2_API_KEY` | Semantic Scholar API Key（**强烈建议**，修复板块空白）| 建议 |
 
-配好后即每日自动运行；也可在 **Actions** 页手动 **Run workflow** 立即测试。
+配好后每日定时运行。07:07 是计划时刻，GitHub Actions 可能排队延迟。
+
+- **手动预览**：在 Actions 中点 **Run workflow**，保持 `send_live` 未勾选，从运行产物下载 `daily-news-preview`。不发飞书、不写多维表格或知识库；Actions 预览不调用付费 AI 解读。
+- **手动发布**：仅主分支显式勾选 `send_live` 才会发飞书。可填 `edition_date` 指定期号，但这不会按历史日期重新抓取数据。若上次显示发送结果未知，先在群里核对，再决定是否重发。
+- **存档**：卡片、存档和索引用同一个期号；同日期的后续档案另存 `*-run-*.md`（本地为 `*-extra*.md`）。`2026-12-16-run-49587136321.md` 是 Git 历史里找回的跨午夜延迟运行版本，不是重建的 12 月 15 日早报。
+- **Webhook 安全**：以前写进源代码的 Webhook 仍可从历史中找到。请在飞书替换并停用旧地址，把新地址保存为 Actions Secret `FEISHU_WEBHOOK`，切勿提交到仓库。
 
 本地调试（不发送，只生成卡片到 `dry_run_card.json`）：
 ```bash
 pip install -r requirements.txt
 DRY_RUN=1 S2_API_KEY=你的key python feishu_news_bot.py
+```
+
+本地离线回归测试（模拟数据源与发送，不调用生产服务）：
+
+```bash
+python -m unittest discover -s tests -v
 ```
 
 ## 🧠 第二阶段（可选：飞书深度接入 + 第二大脑问答）

@@ -21,6 +21,9 @@ import json
 import math
 import sqlite3
 import hashlib
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from datetime import datetime, timezone, timedelta
 
 # ── 可选依赖：numpy / fastembed ───────────────────────────────────────
@@ -105,15 +108,27 @@ def _jaccard(a: str, b: str) -> float:
 
 
 class KnowledgeBase:
-    def __init__(self):
-        os.makedirs(KB_DIR, exist_ok=True)
-        os.makedirs(ARCHIVE_DIR, exist_ok=True)
-        self.embedder = _Embedder()
+    def __init__(self, *, preview=False):
+        if preview:
+            # Preview uses a snapshot of history without mutating tracked files
+            # or downloading the optional embedding model.
+            self.embedder = SimpleNamespace(ok=False)
+            self.conn = sqlite3.connect(":memory:")
+            db = Path(DB_PATH)
+            if db.is_file():
+                history = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+                try:
+                    history.backup(self.conn)
+                finally:
+                    history.close()
+        else:
+            os.makedirs(KB_DIR, exist_ok=True)
+            self.embedder = _Embedder()
+            self.conn = sqlite3.connect(DB_PATH)
         self._init_db()
 
     # ── SQLite ──
     def _init_db(self):
-        self.conn = sqlite3.connect(DB_PATH)
         self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS entries (
@@ -281,16 +296,11 @@ class KnowledgeBase:
             )
         self.conn.commit()
 
-    def write_markdown_archive(self, date_cn, weekday, categories_data, analyses):
-        """生成当天 Markdown 档案，存进 knowledge_base/archive/<年>/<日期>.md。
-
-        categories_data: list[(category_name, items)]
-        analyses:        dict[category_name -> AI 解读文本]
-        """
-        now = datetime.now(timezone.utc) + timedelta(hours=8)
-        year_dir = os.path.join(ARCHIVE_DIR, now.strftime("%Y"))
-        os.makedirs(year_dir, exist_ok=True)
-        path = os.path.join(year_dir, now.strftime("%Y-%m-%d") + ".md")
+    def write_markdown_archive(self, edition, date_cn, weekday, categories_data, analyses):
+        """Write one complete archive without ever replacing another edition."""
+        year_dir = Path(ARCHIVE_DIR) / str(edition.year)
+        year_dir.mkdir(parents=True, exist_ok=True)
+        stem = edition.isoformat()
 
         lines = [f"# 🌅 {date_cn} {weekday} · 科技前沿早报存档\n"]
         for category, items in categories_data:
@@ -305,13 +315,30 @@ class KnowledgeBase:
             analysis = analyses.get(category)
             if analysis:
                 lines.append(f"\n<details><summary>🤖 AI 解读</summary>\n\n{analysis}\n\n</details>\n")
+        # Publish only a complete file. Linking is atomic and refuses to
+        # replace an existing path, including if two local runs race.
+        fd, tmp = tempfile.mkstemp(dir=year_dir, prefix=".edition-", suffix=".tmp")
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join(lines))
-            print(f"  📚 已写入档案：{os.path.relpath(path, ROOT)}")
-        except Exception as e:
-            print(f"  ⚠️ 写入 Markdown 档案失败：{e}")
-        return path
+            run = "-".join(value for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
+                           if re.fullmatch(r"[0-9]{1,24}", value := os.getenv(name, "")))
+            for n in range(1000):
+                suffix = ""
+                if n:
+                    suffix = f"-run-{run}" if run else "-extra"
+                    if n > 1:
+                        suffix += f"-{n}"
+                path = year_dir / f"{stem}{suffix}.md"
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    continue
+                print(f"  📚 已写入档案：{os.path.relpath(path, ROOT)}")
+                return path
+            raise FileExistsError(f"存档重名过多：{stem}")
+        finally:
+            os.unlink(tmp)
 
     def stats(self):
         try:
