@@ -24,6 +24,8 @@ from datetime import datetime, timezone, timedelta
 
 import requests
 
+import source_health as health
+
 # ── Semantic Scholar Key + 全局限速（1 次/秒，跨所有端点累计）──────────
 SS_API_KEY = (os.environ.get("S2_API_KEY")
               or os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
@@ -50,28 +52,33 @@ def http_get(url, headers=None, params=None, timeout=25, retries=3):
     h = {"User-Agent": _DEFAULT_UA}
     if headers:
         h.update(headers)
+    failure = "request-error"
     for attempt in range(retries):
         try:
             resp = requests.get(url, headers=h, params=params, timeout=timeout)
             if resp.status_code == 429:
-                wait = 5 * (attempt + 1)
-                print(f"  ⏳ 429 限速，等待 {wait}s 重试…")
-                time.sleep(wait)
+                failure = "rate-limit"
+                if attempt < retries - 1:
+                    time.sleep(5 * (attempt + 1))
                 continue
-            # arXiv 软限流：状态 200 但正文极短且含 “Rate exceeded”
             body_head = resp.text[:200] if resp.content else ""
             if "Rate exceeded" in body_head and len(resp.content) < 500:
-                wait = 4 * (attempt + 1)
-                print(f"  ⏳ arXiv 软限流，等待 {wait}s 重试…")
-                time.sleep(wait)
+                failure = "rate-limit"
+                if attempt < retries - 1:
+                    time.sleep(4 * (attempt + 1))
                 continue
-            resp.raise_for_status()
-            return resp
-        except Exception as e:
-            if attempt == retries - 1:
-                print(f"  ⚠️ 请求失败 [{url[:60]}]: {e}")
-                return None
+            if not 200 <= resp.status_code < 300:
+                failure = f"HTTP {resp.status_code}"
+            else:
+                return resp
+        except requests.Timeout:
+            failure = "timeout"
+        except requests.RequestException:
+            failure = "request-error"
+        if attempt < retries - 1:
             time.sleep(2 * (attempt + 1))
+    health.issue(failure)
+    print(f"  ⚠️ 来源请求失败：{failure}")
     return None
 
 
@@ -103,6 +110,9 @@ def parse_feed(content):
         if isinstance(content, str):
             content = content.encode("utf-8")
         root = ET.fromstring(content)
+        if root.tag.rsplit("}", 1)[-1].lower() not in ("rss", "feed", "rdf"):
+            health.issue("invalid-feed")
+            return []
         out = []
         for item in root.findall(".//item"):  # RSS 2.0
             out.append({
@@ -122,8 +132,9 @@ def parse_feed(content):
                     "published": _text(entry, "a:published", ns) or _text(entry, "a:updated", ns),
                 })
         return out
-    except Exception as e:
-        print(f"  ⚠️ feed 解析失败：{e}")
+    except (ET.ParseError, TypeError, AttributeError):
+        health.issue("invalid-feed")
+        print("  ⚠️ feed 解析失败。")
         return []
 
 
@@ -154,6 +165,9 @@ def fetch_arxiv_rss(categories, limit=120):
         print(f"  ⚠️ arXiv RSS 无响应（{cat_path[:30]}…）")
         return items
     entries = parse_feed(resp.content)
+    health.raw_count(len(entries))
+    for entry in entries:
+        health.publication(entry.get("published"))
     for e in entries[:limit]:
         title = clean_html(e["title"])
         link = e["link"]
@@ -177,7 +191,8 @@ def fetch_semantic_scholar(query, limit=20, window_days=30):
     """用 API Key 搜索论文，按发表日降序。遵守全局 1 次/秒限速。"""
     items = []
     if not SS_API_KEY:
-        # 没配 Key 时匿名池几乎必被 429，直接跳过，避免拖时间
+        # 没配 Key 时直接跳过。
+        health.issue("not-configured")
         return items
     _ss_throttle()
     resp = http_get(
@@ -195,11 +210,16 @@ def fetch_semantic_scholar(query, limit=20, window_days=30):
         return items
     try:
         cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
-        for p in resp.json().get("data", []):
+        rows = resp.json().get("data")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("invalid search payload")
+        health.raw_count(len(rows))
+        for p in rows:
             title = (p.get("title") or "").strip()
             url = p.get("url") or ""
             abstract = (p.get("abstract") or "")[:700]
             pub = p.get("publicationDate") or ""
+            health.publication(pub)
             if not title or not url:
                 continue
             # 严格要求有近期发表日期：无日期或解析失败或过旧 → 剔除（保证“新鲜”）
@@ -212,8 +232,9 @@ def fetch_semantic_scholar(query, limit=20, window_days=30):
                 continue
             items.append({"title": title, "link": url, "summary": abstract,
                           "source": "Semantic Scholar", "published": pub})
-    except Exception as e:
-        print(f"  ⚠️ Semantic Scholar 解析失败：{e}")
+    except (ValueError, TypeError, AttributeError):
+        health.issue("invalid-response")
+        print("  ⚠️ Semantic Scholar 解析失败。")
     print(f"  Semantic Scholar [{query[:24]}…]: {len(items)} 条")
     return items
 
@@ -225,14 +246,26 @@ def fetch_hacker_news(window_days=7, scan=30):
     if not r:
         return items
     try:
-        ids = r.json()[:scan]
+        ids = r.json()
+        if not isinstance(ids, list):
+            raise ValueError("invalid topstories response")
+        ids = ids[:scan]
+        health.raw_count(len(ids))
         cutoff_ts = datetime.now(timezone.utc).timestamp() - window_days * 86400
         for sid in ids:
             sr = http_get(f"https://hacker-news.firebaseio.com/v0/item/{sid}.json", timeout=10, retries=2)
             if not sr:
                 continue
             d = sr.json()
-            if not d or d.get("type") != "story" or d.get("time", 0) < cutoff_ts:
+            if d is None:
+                continue
+            if not isinstance(d, dict) or not isinstance(d.get("time", 0), (int, float)):
+                health.issue("invalid-response")
+                continue
+            published = (datetime.fromtimestamp(d["time"], timezone.utc).isoformat()
+                         if d.get("time") else "")
+            health.publication(published)
+            if d.get("type") != "story" or d.get("time", 0) < cutoff_ts:
                 continue
             items.append({
                 "title": d.get("title", ""),
@@ -240,10 +273,11 @@ def fetch_hacker_news(window_days=7, scan=30):
                 "summary": "Hacker News 社区热门",
                 "source": "Hacker News",
                 "hn_score": d.get("score", 0),
-                "published": "",
+                "published": published,
             })
-    except Exception as e:
-        print(f"  ⚠️ HN 失败：{e}")
+    except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+        health.issue("invalid-response")
+        print("  ⚠️ HN 返回无效响应。")
     print(f"  Hacker News: {len(items)} 条")
     return items
 
@@ -256,6 +290,9 @@ def fetch_rss(url, window_days=10, limit=20):
     if not resp:
         return items
     entries = parse_feed(resp.content)
+    health.raw_count(len(entries))
+    for entry in entries:
+        health.publication(entry.get("published"))
     cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
     for e in entries[:limit]:
         title = clean_html(e["title"])

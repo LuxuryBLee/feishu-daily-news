@@ -28,6 +28,12 @@
 - **Hacker News**：计算机/系统社区热门
 - **Nature / phys.org RSS**：自然科学
 
+### 如何判断板块为什么为空
+
+在 GitHub Actions 的运行摘要看「早报数据源诊断」：按板块和来源显示请求状态、筛选前后数量、去重与入选数量，以及最新条目时间。成功但没有条目不等于请求失败；重复兜底单独计数。摘要不记录 URL、密钥或响应正文。
+
+早报采用运行时可用的最新资料，不保证赶上当天新一批 arXiv RSS。参见 [arXiv 公告安排](https://info.arxiv.org/help/availability.html#announcement-schedule) 和 [RSS 刷新说明](https://info.arxiv.org/help/rss.html)。
+
 ## 📁 项目结构
 
 ```
