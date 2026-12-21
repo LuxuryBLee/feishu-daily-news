@@ -20,7 +20,7 @@ import time
 import html
 import threading
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 import requests
 
@@ -188,13 +188,15 @@ def fetch_arxiv_rss(categories, limit=120):
 
 # ── 补充：Semantic Scholar（带 Key + 限速）──────────────────────────────
 def fetch_semantic_scholar(query, limit=20, window_days=30):
-    """用 API Key 搜索论文，按发表日降序。遵守全局 1 次/秒限速。"""
+    """在 UTC 日期窗口内按相关性搜索论文。遵守全局 1 次/秒限速。"""
     items = []
     if not SS_API_KEY:
         # 没配 Key 时直接跳过。
         health.issue("not-configured")
         return items
     _ss_throttle()
+    end = datetime.now(timezone.utc).date()
+    start = end - timedelta(days=window_days)
     resp = http_get(
         "https://api.semanticscholar.org/graph/v1/paper/search",
         headers={"x-api-key": SS_API_KEY},
@@ -202,14 +204,13 @@ def fetch_semantic_scholar(query, limit=20, window_days=30):
             "query": query,
             "fields": "title,abstract,url,publicationDate",
             "limit": limit,
-            "sort": "publicationDate:desc",
+            "publicationDateOrYear": f"{start.isoformat()}:{end.isoformat()}",
         },
         timeout=30,
     )
     if not resp:
         return items
     try:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
         rows = resp.json().get("data")
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("invalid search payload")
@@ -219,16 +220,17 @@ def fetch_semantic_scholar(query, limit=20, window_days=30):
             url = p.get("url") or ""
             abstract = (p.get("abstract") or "")[:700]
             pub = p.get("publicationDate") or ""
-            health.publication(pub)
-            if not title or not url:
-                continue
-            # 严格要求有近期发表日期：无日期或解析失败或过旧 → 剔除（保证“新鲜”）
-            if not pub:
+            # 来源可能返回只有年份的记录；只接受有效、完整的日期。
+            if not isinstance(pub, str):
                 continue
             try:
-                if datetime.fromisoformat(pub).replace(tzinfo=timezone.utc) < cutoff:
-                    continue
-            except Exception:
+                published = date.fromisoformat(pub)
+            except ValueError:
+                continue
+            if published.isoformat() != pub:
+                continue
+            health.publication(pub)
+            if not start <= published <= end or not title or not url:
                 continue
             items.append({"title": title, "link": url, "summary": abstract,
                           "source": "Semantic Scholar", "published": pub})
