@@ -16,3 +16,9 @@ tools/.anythingllm_synced.json
 # 模型/向量缓存
 .cache/
 *.onnx
+
+# 第二大脑的本地对话数据库及 SQLite 临时文件
+/second_brain/memory.sqlite
+/second_brain/memory.sqlite-journal
+/second_brain/memory.sqlite-wal
+/second_brain/memory.sqlite-shm
