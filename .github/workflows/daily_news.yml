@@ -2,22 +2,41 @@ name: 每日科技前沿早报推送
 
 on:
   schedule:
-    # 每天 UTC 23:00 = 北京时间 07:00
-    - cron: '0 23 * * *'
-  workflow_dispatch: # 允许手动触发测试
+    # UTC 23:07 = 北京时间次日 07:07，避开整点高峰；实际开始时间由 GitHub 决定。
+    - cron: '7 23 * * *'
+  workflow_dispatch:
+    inputs:
+      send_live:
+        description: '实际发送飞书（之前的发送状态不明时，请先查群消息）'
+        required: true
+        type: boolean
+        default: false
+      edition_date:
+        description: '可选：期号 YYYY-MM-DD（不会按历史日期回抓数据）'
+        required: false
+        type: string
 
-# 需要写权限，才能把每日知识库（档案 + 索引）提交回仓库
+# Live runs share the mutable Markdown/SQLite state; previews do not.
+concurrency:
+  group: ${{ (github.event_name == 'schedule' || inputs.send_live) && 'daily-news-live' || format('daily-news-preview-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   send-daily-news:
+    if: github.event_name == 'schedule' || !inputs.send_live || github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          persist-credentials: ${{ github.event_name == 'schedule' || inputs.send_live }}
 
       - name: 设置 Python 环境
         uses: actions/setup-python@v5
@@ -28,27 +47,44 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt
 
-      - name: 运行推送脚本
+      - name: 生成早报
+        id: edition
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}        # DeepSeek Key
-          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          S2_API_KEY: ${{ secrets.S2_API_KEY }}                # Semantic Scholar Key（建议配置）
-          # ↓ 第二阶段（飞书多维表格同步）；未配置则自动跳过
-          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
-          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
-          FEISHU_BITABLE_APP_TOKEN: ${{ secrets.FEISHU_BITABLE_APP_TOKEN }}
-          FEISHU_BITABLE_TABLE_ID: ${{ secrets.FEISHU_BITABLE_TABLE_ID }}
-        run: python feishu_news_bot.py
+          LIVE: ${{ github.event_name == 'schedule' || inputs.send_live }}
+          EDITION_DATE: ${{ inputs.edition_date }}
+          OPENAI_API_KEY: ${{ (github.event_name == 'schedule' || inputs.send_live) && secrets.OPENAI_API_KEY || '' }}
+          FEISHU_WEBHOOK: ${{ (github.event_name == 'schedule' || inputs.send_live) && secrets.FEISHU_WEBHOOK || '' }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+          FEISHU_APP_ID: ${{ (github.event_name == 'schedule' || inputs.send_live) && secrets.FEISHU_APP_ID || '' }}
+          FEISHU_APP_SECRET: ${{ (github.event_name == 'schedule' || inputs.send_live) && secrets.FEISHU_APP_SECRET || '' }}
+          FEISHU_BITABLE_APP_TOKEN: ${{ (github.event_name == 'schedule' || inputs.send_live) && secrets.FEISHU_BITABLE_APP_TOKEN || '' }}
+          FEISHU_BITABLE_TABLE_ID: ${{ (github.event_name == 'schedule' || inputs.send_live) && secrets.FEISHU_BITABLE_TABLE_ID || '' }}
+        run: |
+          args=()
+          [[ "$LIVE" == "true" ]] || args+=(--dry-run)
+          [[ -z "$EDITION_DATE" ]] || args+=(--edition-date "$EDITION_DATE")
+          python feishu_news_bot.py "${args[@]}"
+
+      - name: 保存预览卡片
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.send_live && (steps.edition.outcome == 'success' || steps.edition.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-news-preview
+          path: dry_run_card.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: 提交知识库更新
-        if: ${{ always() }}
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.send_live) && (steps.edition.outcome == 'success' || steps.edition.outcome == 'failure') }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add knowledge_base/ || true
+          git add -- knowledge_base/archive knowledge_base/kb.sqlite
           if git diff --cached --quiet; then
             echo "知识库无变化，跳过提交。"
           else
-            git commit -m "chore: 更新知识库档案 $(date -u +%Y-%m-%d)"
+            git commit -m "chore: 更新知识库档案 (run ${GITHUB_RUN_ID})"
+            # 不覆盖主分支；遇到同路径冲突时让 CI 明确报错。
+            git pull --rebase
             git push
           fi
